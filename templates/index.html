@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Диагностика CI/CD</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="toolbar">
+      <a class="brand" href="/" title="Вернуться на главную">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="5" r="2.5"/><path d="M6 7.5v9M18 7.5c0 6-12 2-12 9"/></svg>
+        <h1>Диагностика CI/CD</h1>
+      </a>
+      <div class="tools">
+        <select id="scenario" aria-label="Тестовые сценарии" autocomplete="off">
+          <option value="">Тестовые сценарии</option>
+        </select>
+        <div class="saved">
+          <button id="saved-toggle" aria-controls="saved-list" aria-expanded="false">
+            Сохранённые инструкции
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="saved-list" role="group" aria-label="Сохранённые инструкции" hidden></div>
+        </div>
+        <button id="reset">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 1.7 8"/></svg>
+          Сбросить
+        </button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section id="stages" aria-labelledby="start-title">
+      <h2 id="start-title" tabindex="-1">На каком этапе произошёл сбой?</h2>
+      {% set descriptions = {
+        'checkout': ('Checkout', 'Получение исходного кода', 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5'),
+        'build': ('Build', 'Сборка приложения', 'M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5'),
+        'test': ('Test', 'Выполнение тестов', 'M9 3h6M10 3v6l-6 10q-1 2 2 2h12q3 0 2-2L14 9V3M7 14h10'),
+        'deploy': ('Deploy', 'Развёртывание приложения', 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5'),
+        'post-deploy': ('Post-deploy', 'Работа после развёртывания', 'M2 12h5l3-8 4 16 3-8h5'),
+        'unknown': ('Неизвестно', 'Этап определить не удалось', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14M12 17h.01')
+      } %}
+      <div class="choices">
+        {% for stage in stages %}
+        {% set title, hint, path = descriptions[stage] %}
+        <button value="{{ stage }}" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ path }}"/></svg>
+          <span><b>{{ title }}</b><small>{{ hint }}</small></span>
+        </button>
+        {% endfor %}
+      </div>
+      <button id="stage-next" class="next" disabled>Далее</button>
+    </section>
+    <section id="session" hidden>
+      <div class="step">
+        <button id="back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m6-6-6 6 6 6"/></svg>
+          Назад
+        </button>
+        <span id="context"></span>
+        <button id="save" hidden>Сохранить</button>
+      </div>
+      <p id="save-status" role="status" hidden></p>
+      <h2 id="prompt" tabindex="-1"></h2>
+      <div id="options" role="group" aria-labelledby="prompt" hidden>
+        <button value="yes" aria-pressed="false">Да</button>
+        <button value="no" aria-pressed="false">Нет</button>
+        <button value="unknown" aria-pressed="false">Не знаю</button>
+      </div>
+      <button id="next" class="next" disabled hidden>Далее</button>
+      <div id="results"></div>
+    </section>
+    <section id="report" aria-labelledby="history-title" hidden>
+      <h2 id="history-title"></h2>
+      <dl id="answer-list"></dl>
+    </section>
+    <div id="error" role="alert" hidden>Не удалось получить ответ от CLIPS.
+      <button id="retry">Повторить</button>
+    </div>
+  </main>
+  <template id="saved-entry">
+    <div class="saved-row">
+      <button class="open-entry"><b></b><small></small></button>
+      <button class="delete-entry" title="Удалить инструкцию">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>
+      </button>
+    </div>
+  </template>
+  <template id="result">
+    <article>
+      <div class="topline"><h3></h3><strong></strong></div>
+      <code></code>
+      <div class="bar"><div></div></div>
+      <h4></h4>
+      <p></p>
+      <details><summary></summary><div class="rules"></div></details>
+    </article>
+  </template>
+</body>
+</html>

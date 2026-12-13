@@ -1,0 +1,247 @@
+"""Локальный веб-интерфейс к базе знаний CLIPS."""
+from collections import defaultdict
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+from tempfile import NamedTemporaryFile
+from threading import Lock, Timer
+from time import time_ns
+import webbrowser
+
+import clips
+from flask import Flask, jsonify, render_template, request
+
+ROOT = Path(__file__).resolve().parent
+SAVED = ROOT / "saved"
+storage_lock = Lock()
+STAGE_NAMES = {
+    "checkout": "Checkout", "build": "Build", "test": "Test", "deploy": "Deploy",
+    "post-deploy": "Post-deploy", "unknown": "Неизвестно",
+}
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 16384
+
+
+def environment():
+    env = clips.Environment()
+    env.load(str(ROOT / "cicd_course.clp"))
+    env.load(str(ROOT / "web.clp"))
+    env.reset()
+    return env
+
+
+def question_catalog():
+    env = environment()
+    return {
+        str(fact["attribute"]): {
+            "text": fact["the-question"].strip().replace(" (yes/no/unknown)", ""),
+            "options": list(map(str, fact["valid-answers"])),
+            "specific": tuple(fact["precursors"][:2]) == ("stage", "is"),
+        }
+        for fact in env.facts() if fact.template.name == "question"
+    }
+
+
+QUESTIONS = question_catalog()
+
+
+def recommendations(env):
+    env.eval("(focus CHOOSE-CAUSES RECOMMENDATIONS)")
+    env.run()
+    evidence = defaultdict(list)
+    actions = {}
+    scores = {}
+    for fact in env.facts():
+        kind = fact.template.name
+        if kind == "recommendation":
+            actions[str(fact["cause"])] = {k: fact[k] for k in ("name", "stage", "action")}
+        elif kind == "attribute" and fact["name"] == "recommendation":
+            scores[str(fact["value"])] = fact["certainty"]
+        elif kind == "evidence":
+            cause = str(fact["cause"])
+            premises = list(map(str, fact["premises"]))
+            evidence[cause].append({
+                "id": str(fact["id"]), "cause": cause, "conditions": " ".join(premises),
+                "input": fact["input-cf"], "weight": fact["weight"],
+                "contribution": fact["contribution"],
+                "parents": [premises[i + 2] for i in range(0, len(premises), 4)
+                            if premises[i] == "best-cause"],
+            })
+
+    def explain(cause):
+        for rule in evidence[cause]:
+            for parent in rule["parents"]:
+                yield from explain(parent)
+            yield rule
+
+    return [
+        dict(actions[cause], cause=cause, score=score, rules=list(explain(cause)))
+        for cause, score in sorted(scores.items(), key=lambda item: -item[1])
+        if score >= 20
+    ]
+
+
+def diagnose(answers):
+    # Отдельная среда на запрос исключает перенос фактов между тестами.
+    env = environment()
+    template = env.find_template("QUESTIONS::web-answer")
+    for key, value in answers.items():
+        template.assert_fact(name=clips.Symbol(key), value=clips.Symbol(value))
+    env.run()
+    # CLIPS снимает выполненные предусловия. Первое оставшееся условие
+    # либо ожидает ответа, либо уже опровергнуто подтверждённым ответом.
+    blocked_by = {
+        str(f["attribute"]): str(f["precursors"][0])
+        for f in env.facts() if f.template.name == "question" and f["precursors"]
+    }
+    excluded = {key for key, parent in blocked_by.items() if parent in answers}
+    # Если вопрос исключён, все зависящие от него уточнения тоже теряют силу.
+    while True:
+        children = {key for key, parent in blocked_by.items() if parent in excluded}
+        if children <= excluded:
+            break
+        excluded.update(children)
+    visible = QUESTIONS.keys() - blocked_by.keys() - {"stage"}
+    ordered = [key for key in QUESTIONS if key in visible]
+    ordered.sort(key=lambda key: not QUESTIONS[key]["specific"])
+    return {
+        "questions": [{"key": key, "text": QUESTIONS[key]["text"]} for key in ordered],
+        "excluded": sorted(excluded),
+        "results": recommendations(env) if visible.issubset(answers) else None,
+    }
+
+
+@app.get("/")
+def index():
+    return render_template("index.html", stages=QUESTIONS["stage"]["options"])
+
+
+def valid_answers(answers):
+    return isinstance(answers, dict) and "stage" in answers and all(
+        key in QUESTIONS and value in QUESTIONS[key]["options"]
+        for key, value in answers.items()
+    )
+
+
+def instruction_id(stage, results):
+    # Как в версии 4, один и тот же вывод при разных ответах сохраняется один раз.
+    outcomes = sorted((item["cause"], item["score"], item["action"]) for item in results)
+    content = json.dumps(outcomes, ensure_ascii=False).encode("utf-8")
+    return stage + "-" + sha256(content).hexdigest()
+
+
+def instruction_path(key):
+    return SAVED / (key + ".json")
+
+
+@app.post("/diagnose")
+def consult():
+    answers = request.get_json()
+    if not valid_answers(answers):
+        return jsonify(error="Проверьте этап и допустимые значения ответов."), 400
+    data = diagnose(answers)
+    if data["results"] is not None:
+        key = instruction_id(answers["stage"], data["results"])
+        data.update(id=key, saved=instruction_path(key).is_file())
+    return jsonify(data)
+
+
+def read_snapshot(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not valid_answers(data["answers"]) or not isinstance(data["savedAt"], int)
+            or not isinstance(data["stageName"], str) or not isinstance(data["questions"], list)
+            or not isinstance(data["results"], list)
+            or instruction_id(data["answers"]["stage"], data["results"]) != path.stem):
+        raise ValueError("Повреждённая запись")
+    for question in data["questions"]:
+        if question["key"] not in data["answers"] or not isinstance(question["text"], str):
+            raise ValueError("Некорректный вопрос")
+    for item in data["results"]:
+        if not isinstance(item["rules"], list) or not all(k in item for k in ("name", "action")):
+            raise ValueError("Некорректный результат")
+        for rule in item["rules"]:
+            if not isinstance(rule["conditions"], str) or not all(
+                k in rule for k in ("id", "cause", "weight", "input", "contribution")
+            ):
+                raise ValueError("Некорректное правило")
+    return data
+
+
+@app.get("/instructions")
+def list_instructions():
+    entries = []
+    unreadable = False
+    with storage_lock:
+        for path in SAVED.glob("*.json"):
+            try:
+                if path.is_symlink():
+                    continue
+                entries.append(dict(read_snapshot(path), id=path.stem))
+            except (OSError, ValueError, KeyError, TypeError):
+                unreadable = True
+    entries.sort(key=lambda entry: entry["savedAt"], reverse=True)
+    return jsonify(entries=entries, unreadable=unreadable)
+
+
+@app.post("/instructions")
+def save_instruction():
+    body = request.get_json()
+    if not isinstance(body, dict) or not valid_answers(body.get("answers")):
+        return jsonify(error="Некорректные ответы."), 400
+    answers = body["answers"]
+    stage = answers["stage"]
+    data = diagnose(answers)
+    if data["results"] is None or len(answers) != len(data["questions"]) + 1:
+        return jsonify(error="Завершите опрос перед сохранением."), 400
+    key = instruction_id(stage, data["results"])
+    if body.get("id", key) != key:
+        return jsonify(error="Результат изменился. Пройдите опрос заново."), 409
+    saved_at = body.get("savedAt", time_ns() // 1_000_000)
+    if type(saved_at) is not int or not 0 < saved_at < 10**14:
+        return jsonify(error="Некорректная дата сохранения."), 400
+    snapshot = dict(questions=data["questions"], results=data["results"], answers=answers,
+                    stageName=STAGE_NAMES[stage], savedAt=saved_at)
+    path = instruction_path(key)
+    try:
+        with storage_lock:
+            SAVED.mkdir(exist_ok=True)
+            if path.is_symlink():
+                return jsonify(error="Недопустимый путь записи."), 409
+            if path.exists():
+                read_snapshot(path)
+                return jsonify(id=key, created=False)
+            # Публикуем файл только после полной записи и закрытия, в том числе в Windows.
+            with NamedTemporaryFile(dir=SAVED, suffix=".tmp", delete=False) as tmp:
+                temp_path = Path(tmp.name)
+            try:
+                temp_path.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+                temp_path.replace(path)
+            finally:
+                temp_path.unlink(missing_ok=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return jsonify(error="Не удалось записать инструкцию. Проверьте папку saved и права доступа."), 500
+    return jsonify(id=key, created=True), 201
+
+
+@app.delete("/instructions/<key>")
+def delete_instruction(key):
+    stage, _, digest = key.rpartition("-")
+    if stage not in STAGE_NAMES or not re.fullmatch("[a-f0-9]{64}", digest):
+        return jsonify(error="Некорректное имя инструкции."), 400
+    path = instruction_path(key)
+    try:
+        with storage_lock:
+            if path.is_symlink():
+                return jsonify(error="Недопустимый путь записи."), 409
+            if path.exists():
+                read_snapshot(path)
+                path.unlink()
+    except (OSError, ValueError, KeyError, TypeError):
+        return jsonify(error="Не удалось удалить инструкцию. Проверьте файл в папке saved."), 500
+    return "", 204
+
+
+if __name__ == "__main__":
+    Timer(1, webbrowser.open, args=("http://127.0.0.1:5000/",)).start()
+    app.run(host="127.0.0.1", port=5000, debug=False)
