@@ -14,7 +14,7 @@ header { background: white; border-bottom: 1px solid var(--line) }
   display: flex; align-items: center; gap: 10px;
 }
 .toolbar, .step, .topline { justify-content: space-between }
-.toolbar { max-width: 1110px; padding: 19px 28px; margin: auto }
+.toolbar { max-width: 1276px; padding: 19px 28px; margin: auto }
 h1 { font-size: 21px; letter-spacing: -.6px }
 svg { flex: none; width: 18px; height: 18px; fill: none; stroke: currentColor;
   stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
@@ -58,7 +58,6 @@ a.brand:focus-visible { outline: 3px solid #a89deb; outline-offset: 4px }
 #results:not(:empty) { margin-top: 24px }
 article + article { margin-top: 22px; padding-top: 22px; border-top: 1px solid var(--line) }
 code { font-family: "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere }
-article > code { font-size: 13px; color: var(--muted) }
 strong { color: var(--accent); font-size: 16px; font-variant-numeric: tabular-nums }
 .bar { border-radius: 4px; background: #efeff7; margin: 8px 0 13px; height: 5px }
 .bar div { height: 100%; background: #7466dd; border-radius: inherit }
@@ -82,9 +81,9 @@ summary { font-size: 14px; color: var(--accent); width: fit-content }
 dd { margin: 0; flex: none; font-weight: 600; color: var(--accent) }
 #report { margin-top: 18px }
 @media (min-width: 990px) {
-  main.complete { width: min(1140px, 100% - 60px); display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; align-items: start; margin: 36px auto }
-  .complete section { min-width: 0; padding: 28px 30px }
-  .complete #report { margin-top: 0 }
+  main.complete { width: min(1220px, 100% - 48px); display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(335px, 1fr); gap: 20px; align-items: start; margin: 36px auto }
+  .complete section { min-width: 0; padding: 26px }
+  .complete #report { margin-top: 0; padding: 26px 22px }
   .complete h2 { font-size: 23px }
   .complete .step { padding-bottom: 14px; margin-bottom: 18px }
 }
@@ -139,4 +138,54 @@ dd { margin: 0; flex: none; font-weight: 600; color: var(--accent) }
   #saved-list { width: 100% }
   .step { gap: 8px }
   #save { font-size: 13px; padding: 8px 10px }
+}
+
+/* Статический план и связанные с ним факты */
+.complete #history-title { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line) }
+.complete #report h2 { font-size: 20px }
+.complete #results { margin-top: 14px }
+.complete #answer-list { margin-top: 8px }
+.complete article { scroll-margin-top: 24px }
+.complete article + article { margin-top: 17px; padding-top: 17px }
+.topline { align-items: baseline }
+.topline h3 { font-size: 15px; overflow-wrap: anywhere }
+.topline strong { font-size: 15px }
+.complete .bar { height: 4px; margin-bottom: 9px }
+#plan a { color: #5144b7; text-decoration: none }
+#plan a:hover { text-decoration: underline }
+#plan .guide, #plan .handoff { color: var(--muted); font-size: 14px; margin: 12px 0 20px }
+#plan .handoff { border-top: 1px solid var(--line); padding-top: 18px; margin-bottom: 0 }
+.plan-step { position: relative; padding: 4px 0 28px 50px; scroll-margin-top: 24px; outline: none }
+.plan-step:not(.finish)::before { content: ""; position: absolute; width: 2px; top: 36px; bottom: 0; left: 16px; background: #e8e6f9 }
+.plan-step.finish { padding-bottom: 0 }
+.plan-step .number { position: absolute; left: 0; top: 0; border-radius: 50%; background: var(--accent); color: white; width: 34px; height: 34px; display: grid; place-items: center; font-weight: 600 }
+.plan-step.finish .number { background: #16735e }
+.plan-step h3 { font-size: 19px; letter-spacing: -.3px; line-height: 1.35 }
+.plan-step p { line-height: 1.5; margin: 8px 0; color: #39445d; overflow-wrap: anywhere }
+.plan-step:target h3, .plan-step:focus-visible h3 { color: var(--accent) }
+article:target { background: #f5f4ff; box-shadow: 0 0 0 6px #f5f4ff }
+.basis { display: flex; flex-wrap: wrap; gap: 3px 12px; color: var(--muted); font-size: 13px; margin: 6px 0 10px }
+#plan .expected { margin: 14px 0 10px; padding: 12px 16px; background: #eff8f5; border-radius: 9px }
+#plan .expected b { color: #136653; font-size: 14px }
+#plan .expected p, #plan .alternative p { margin: 4px 0; font-size: 14px }
+#plan .jump { display: inline-block; font-weight: 600; font-size: 13px; white-space: nowrap }
+#plan .expected .jump { color: #136653 }
+.alternative { margin: 14px 0 0 2px; padding: 0 0 0 14px; border-left: 3px solid #dedaf5 }
+.alternative h4 { font-weight: 600; line-height: 1.35 }
+.alternative h4 span { color: var(--accent); margin-right: 9px; font-variant-numeric: tabular-nums }
+.tips { margin: 10px 0 }
+.tips summary { font-size: 14px; font-weight: 500 }
+.tips[open] { background: #f6f6fb; border-radius: 8px; padding: 12px 14px }
+.tips div { margin: 10px 0 2px; font-size: 14px }
+.tips a { font-weight: 600 }
+.tips div p { margin: 3px 0; font-size: 14px }
+@media (max-width: 740px) {
+  .complete h2 { font-size: 21px }
+  .plan-step { padding: 0 0 26px }
+  .plan-step .number { width: 28px; height: 28px; font-size: 14px }
+  .plan-step h3 { padding: 2px 0 3px 37px; min-height: 28px; font-size: 17px }
+  .plan-step:not(.finish)::before { display: none }
+  .plan-step p { font-size: 14px }
+  .alternative { padding-left: 10px }
+  .alternative h4 { font-size: 14px }
 }

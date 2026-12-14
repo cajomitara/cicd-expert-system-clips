@@ -183,7 +183,8 @@ function openSaved(snapshot) {
   byId("back").hidden = true;
   byId("context").textContent = "Сохранено · " + formatDate(snapshot.savedAt);
   const records = showHistory(snapshot.questions, snapshot.stageName);
-  showResults(snapshot.results, records);
+  showResults(snapshot.results, records, snapshot.runbook);
+  if (snapshot.rebuilt) setStatus("План сформирован из ответов, сохранённых в предыдущей версии.");
   promptTitle.focus();
 }
 
@@ -272,11 +273,12 @@ function clearReport() {
   currentReport = null;
   setStatus("");
   refreshSaveButton();
-  if (location.hash.startsWith("#answer-")) history.replaceState(null, "", location.pathname + location.search);
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   document.querySelector("main").classList.remove("complete");
   report.hidden = true;
   byId("history-title").textContent = "";
   answerList.replaceChildren();
+  byId("plan").replaceChildren();
   results.replaceChildren();
 }
 
@@ -352,24 +354,110 @@ function explainTotal(container, item) {
   }
 }
 
-function showResults(items, records) {
-  promptTitle.textContent = "Возможные причины";
-  if (!items.length) {
-    results.textContent = "Нет гипотез с уверенностью от 20%. Проверьте журнал задания и уточните ответы.";
+function jump(parent, number) {
+  const link = addText(parent, "a", "К шагу " + number + " →");
+  link.href = "#step-" + number;
+  link.className = "jump";
+}
+
+function showTips(parent, tips) {
+  if (!tips.length) return;
+  const details = document.createElement("details");
+  details.className = "tips";
+  const systems = [...new Set(tips.map(tip => tip.system))];
+  addText(details, "summary", "Подсказки · " + systems.join(", "));
+  for (const tip of tips) {
+    const row = document.createElement("div");
+    const link = addText(row, "a", tip.system + " ↗");
+    link.href = tip.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    addText(row, "p", tip.text);
+    details.append(row);
+  }
+  parent.append(details);
+}
+
+function expectedResult(parent, text, target) {
+  const result = document.createElement("div");
+  result.className = "expected";
+  addText(result, "b", "Ожидаемый результат");
+  addText(result, "p", text);
+  if (target) jump(result, target);
+  parent.append(result);
+}
+
+function showPlan(plan) {
+  const host = byId("plan");
+  host.replaceChildren();
+  if (!plan?.length) {
+    addText(host, "p", "Для этого сохранения не удалось восстановить план. Проведите диагностику заново.");
     return;
   }
-  addText(results, "p", "Проценты показывают уверенность системы по правилам CLIPS. Каждая причина оценивается отдельно.").className = "caption";
+  const last = plan.length;
+  const description = addText(host, "p", "Если результат шага достигнут, переходите дальше. При отклонении выберите подходящий подпункт. ");
+  description.className = "guide";
+  const endLink = addText(description, "a", "Итоговая проверка ↓");
+  endLink.href = "#step-" + last;
+  for (const step of plan) {
+    const block = document.createElement("div");
+    block.className = "plan-step " + step.role;
+    block.id = "step-" + step.number;
+    block.tabIndex = -1;
+    addText(block, "span", step.number).className = "number";
+    addText(block, "h3", step.title);
+    const grounds = step.causes.filter(cause => cause !== "insufficient");
+    if (grounds.length || step.after.length) {
+      const basis = addText(block, "div", "");
+      basis.className = "basis";
+      if (step.after.length) addText(basis, "span", "После " + (step.after.length > 1 ? "шагов " : "шага ") + step.after.join(", "));
+      for (const cause of grounds) {
+        const link = addText(basis, "a", causes[cause] ?? cause);
+        link.href = "#cause-" + cause;
+        link.title = "Перейти к обоснованию";
+      }
+    }
+    addText(block, "p", step.instruction);
+    showTips(block, step.tips);
+    expectedResult(block, step.expected, step.number < last ? step.number + 1 : 0);
+    for (const branch of step.alternatives) {
+      const alternative = document.createElement("div");
+      alternative.className = "alternative";
+      const heading = addText(alternative, "h4", "");
+      addText(heading, "span", branch.number);
+      heading.append(branch.condition);
+      addText(alternative, "p", branch.instruction);
+      const outcome = addText(alternative, "p", "");
+      addText(outcome, "b", "Результат. ");
+      outcome.append(branch.expected + " ");
+      if (branch.target) jump(outcome, branch.target);
+      block.append(alternative);
+    }
+    host.append(block);
+  }
+  addText(host, "p", "Если подпункт не помог или у вас нет доступа, остановитесь на этом шаге. Передайте ответственному за компонент номер шага, ссылку на запуск и полученное сообщение об ошибке без секретов.").className = "handoff";
+}
+
+function showResults(items, records, plan) {
+  promptTitle.textContent = "План восстановления";
+  showPlan(plan);
+  if (!items.length) {
+    results.textContent = "Недостаточно данных для уверенности от 20%. План поможет уточнить место сбоя.";
+    return;
+  }
+  addText(results, "p", "Оценки CLIPS отражают уверенность в каждой гипотезе по отдельности.").className = "caption";
   for (const item of items) {
     const card = byId("result").content.firstElementChild.cloneNode(true);
+    card.id = "cause-" + item.cause;
     card.querySelector("h3").textContent = causes[item.cause] ?? item.cause;
-    card.querySelector("code").textContent = item.cause;
     card.querySelector("strong").textContent = number(item.score) + "%";
     card.querySelector(".bar div").style.width = item.score + "%";
-    card.querySelector("h4").textContent = item.name;
-    card.querySelector("p").textContent = item.action;
     const ids = item.rules.map(rule => rule.id).join(", ");
     card.querySelector("summary").textContent = "Почему такой вывод? · " + ids;
     const rules = card.querySelector(".rules");
+    if (item.rules.every(rule => rule.id === "R27")) {
+      addText(rules, "p", "Этап неизвестен. Базовая оценка сама по себе не добавляет действий в план.");
+    }
     for (const rule of item.rules) explainRule(rules, rule, records);
     explainTotal(rules, item);
     results.append(card);
@@ -429,7 +517,7 @@ async function update() {
       nextButton.hidden = false;
     } else {
       const records = showHistory(data.questions, stageName);
-      showResults(data.results, records);
+      showResults(data.results, records, data.runbook);
       if (mode === "manual") {
         currentReport = {id: data.id, saved: data.saved, answers: {...answers}};
         refreshSaveButton();

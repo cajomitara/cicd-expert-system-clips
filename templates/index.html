@@ -71,9 +71,11 @@
         <button value="unknown" aria-pressed="false">Не знаю</button>
       </div>
       <button id="next" class="next" disabled hidden>Далее</button>
-      <div id="results"></div>
+      <div id="plan"></div>
     </section>
     <section id="report" aria-labelledby="history-title" hidden>
+      <h2>Возможные причины</h2>
+      <div id="results"></div>
       <h2 id="history-title"></h2>
       <dl id="answer-list"></dl>
     </section>
@@ -92,10 +94,7 @@
   <template id="result">
     <article>
       <div class="topline"><h3></h3><strong></strong></div>
-      <code></code>
       <div class="bar"><div></div></div>
-      <h4></h4>
-      <p></p>
       <details><summary></summary><div class="rules"></div></details>
     </article>
   </template>

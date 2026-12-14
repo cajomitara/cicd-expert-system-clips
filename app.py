@@ -25,8 +25,8 @@ app.config["MAX_CONTENT_LENGTH"] = 16384
 
 def environment():
     env = clips.Environment()
-    env.load(str(ROOT / "cicd_course.clp"))
-    env.load(str(ROOT / "web.clp"))
+    for filename in ("cicd_course.clp", "web.clp", "planner.clp", "actions.clp"):
+        env.load(str(ROOT / filename))
     env.reset()
     return env
 
@@ -82,6 +82,58 @@ def recommendations(env):
     ]
 
 
+def runbook(env):
+    """Читаем порядок и переходы из фактов CLIPS, связываем их с текстами каталога."""
+    env.eval("(focus PLAN)")
+    env.run()
+    operations = {}
+    hints = defaultdict(list)
+    paths = {}
+    branches = defaultdict(list)
+    steps = []
+    for fact in env.facts():
+        kind = fact.template.name
+        if kind == "operation":
+            operations[fact["id"]] = fact
+        elif kind == "hint":
+            hints[fact["name"]].append({k: fact[k] for k in ("system", "text", "url")})
+        elif kind == "alternative":
+            branches[fact["owner"]].append(fact)
+        elif kind == "transition":
+            paths[fact["source"], fact["branch"]] = fact["target"]
+        elif kind == "step":
+            steps.append(fact)
+
+    steps.sort(key=lambda step: step["number"])
+    if not steps or steps[-1]["role"] != "finish":
+        raise ValueError("План не завершён. Проверьте зависимости действий в CLIPS.")
+    selected = {step["id"]: step["number"] for step in steps}
+    plan = []
+    for step in steps:
+        key = step["id"]
+        op = operations[key]
+        alternatives = []
+        for branch in sorted(branches[key], key=lambda b: b["position"]):
+            position = branch["position"]
+            alternatives.append({
+                "number": f'{step["number"]}.{position}',
+                "condition": branch["condition"],
+                "instruction": branch["instruction"],
+                "expected": branch["expected"],
+                "target": paths[key, position],
+            })
+        plan.append({
+            "id": str(key), "number": step["number"], "role": str(step["role"]),
+            "title": op["title"], "instruction": op["instruction"], "expected": op["expected"],
+            "causes": list(map(str, step["causes"])),
+            "after": sorted(selected[parent] for parent in (*op["requires"], *op["after"])
+                            if parent in selected),
+            "alternatives": alternatives,
+            "tips": [tip for group in op["tips"] for tip in hints[group]],
+        })
+    return plan
+
+
 def diagnose(answers):
     # Отдельная среда на запрос исключает перенос фактов между тестами.
     env = environment()
@@ -105,10 +157,12 @@ def diagnose(answers):
     visible = QUESTIONS.keys() - blocked_by.keys() - {"stage"}
     ordered = [key for key in QUESTIONS if key in visible]
     ordered.sort(key=lambda key: not QUESTIONS[key]["specific"])
+    results = recommendations(env) if visible.issubset(answers) else None
     return {
         "questions": [{"key": key, "text": QUESTIONS[key]["text"]} for key in ordered],
         "excluded": sorted(excluded),
-        "results": recommendations(env) if visible.issubset(answers) else None,
+        "results": results,
+        "runbook": runbook(env) if results is not None else None,
     }
 
 
@@ -165,7 +219,29 @@ def read_snapshot(path):
                 k in rule for k in ("id", "cause", "weight", "input", "contribution")
             ):
                 raise ValueError("Некорректное правило")
+    if "runbook" in data:
+        validate_runbook(data["runbook"])
     return data
+
+
+def validate_runbook(plan):
+    if not isinstance(plan, list) or not plan or plan[-1]["role"] != "finish":
+        raise ValueError("Отсутствует итоговая проверка")
+    for number, step in enumerate(plan, 1):
+        if step["number"] != number or not all(isinstance(step[key], list) for key in
+                                              ("causes", "after", "alternatives", "tips")):
+            raise ValueError("Нарушена структура ранбука")
+        if not all(isinstance(step[key], str) for key in ("id", "title", "instruction", "expected", "role")):
+            raise ValueError("Отсутствует текст шага")
+        for branch in step["alternatives"]:
+            if not all(isinstance(branch[key], str) for key in
+                       ("number", "condition", "instruction", "expected")):
+                raise ValueError("Некорректная альтернатива")
+            if branch["target"] != 0 and not number < branch["target"] <= len(plan):
+                raise ValueError("Некорректная ссылка на следующий шаг")
+        for tip in step["tips"]:
+            if not isinstance(tip["url"], str) or not tip["url"].startswith("https://"):
+                raise ValueError("Некорректный адрес подсказки")
 
 
 @app.get("/instructions")
@@ -177,7 +253,12 @@ def list_instructions():
             try:
                 if path.is_symlink():
                     continue
-                entries.append(dict(read_snapshot(path), id=path.stem))
+                snapshot = read_snapshot(path)
+                if "runbook" not in snapshot:
+                    # Файлы v5–v7 остаются доступными без перезаписи исходных данных.
+                    snapshot["runbook"] = diagnose(snapshot["answers"])["runbook"]
+                    snapshot["rebuilt"] = True
+                entries.append(dict(snapshot, id=path.stem))
             except (OSError, ValueError, KeyError, TypeError):
                 unreadable = True
     entries.sort(key=lambda entry: entry["savedAt"], reverse=True)
@@ -201,7 +282,7 @@ def save_instruction():
     if type(saved_at) is not int or not 0 < saved_at < 10**14:
         return jsonify(error="Некорректная дата сохранения."), 400
     snapshot = dict(questions=data["questions"], results=data["results"], answers=answers,
-                    stageName=STAGE_NAMES[stage], savedAt=saved_at)
+                    runbook=data["runbook"], stageName=STAGE_NAMES[stage], savedAt=saved_at)
     path = instruction_path(key)
     try:
         with storage_lock:
