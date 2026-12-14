@@ -10,10 +10,13 @@ from time import time_ns
 import webbrowser
 
 import clips
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_file
+
+from runbook_pdf import make_pdf
 
 ROOT = Path(__file__).resolve().parent
 SAVED = ROOT / "saved"
+LABELS = json.loads((ROOT / "labels.json").read_text(encoding="utf-8"))
 storage_lock = Lock()
 STAGE_NAMES = {
     "checkout": "Checkout", "build": "Build", "test": "Test", "deploy": "Deploy",
@@ -168,7 +171,7 @@ def diagnose(answers):
 
 @app.get("/")
 def index():
-    return render_template("index.html", stages=QUESTIONS["stage"]["options"])
+    return render_template("index.html", stages=QUESTIONS["stage"]["options"], labels=LABELS)
 
 
 def valid_answers(answers):
@@ -183,6 +186,13 @@ def instruction_id(stage, results):
     outcomes = sorted((item["cause"], item["score"], item["action"]) for item in results)
     content = json.dumps(outcomes, ensure_ascii=False).encode("utf-8")
     return stage + "-" + sha256(content).hexdigest()
+
+
+def valid_instruction_id(key):
+    if not isinstance(key, str):
+        return False
+    stage, _, digest = key.rpartition("-")
+    return stage in STAGE_NAMES and re.fullmatch("[a-f0-9]{64}", digest) is not None
 
 
 def instruction_path(key):
@@ -244,6 +254,20 @@ def validate_runbook(plan):
                 raise ValueError("Некорректный адрес подсказки")
 
 
+def displayed_snapshot(path):
+    snapshot = read_snapshot(path)
+    if "runbook" not in snapshot:
+        snapshot["runbook"] = diagnose(snapshot["answers"])["runbook"]
+        snapshot["rebuilt"] = True
+    # Уточнение текста для сохранений v8 без перезаписи файлов пользователя.
+    for step in snapshot["runbook"] or []:
+        for branch in step["alternatives"]:
+            branch["instruction"] = branch["instruction"].replace(
+                "ссылку на запуск", "адрес страницы неудачного запуска пайплайна в системе CI/CD"
+            )
+    return snapshot
+
+
 @app.get("/instructions")
 def list_instructions():
     entries = []
@@ -253,11 +277,7 @@ def list_instructions():
             try:
                 if path.is_symlink():
                     continue
-                snapshot = read_snapshot(path)
-                if "runbook" not in snapshot:
-                    # Файлы v5–v7 остаются доступными без перезаписи исходных данных.
-                    snapshot["runbook"] = diagnose(snapshot["answers"])["runbook"]
-                    snapshot["rebuilt"] = True
+                snapshot = displayed_snapshot(path)
                 entries.append(dict(snapshot, id=path.stem))
             except (OSError, ValueError, KeyError, TypeError):
                 unreadable = True
@@ -265,24 +285,58 @@ def list_instructions():
     return jsonify(entries=entries, unreadable=unreadable)
 
 
-@app.post("/instructions")
-def save_instruction():
-    body = request.get_json()
+def confirmed_snapshot(body):
     if not isinstance(body, dict) or not valid_answers(body.get("answers")):
-        return jsonify(error="Некорректные ответы."), 400
+        return None, jsonify(error="Некорректные ответы."), 400
     answers = body["answers"]
     stage = answers["stage"]
     data = diagnose(answers)
     if data["results"] is None or len(answers) != len(data["questions"]) + 1:
-        return jsonify(error="Завершите опрос перед сохранением."), 400
+        return None, jsonify(error="Завершите опрос перед сохранением."), 400
     key = instruction_id(stage, data["results"])
     if body.get("id", key) != key:
-        return jsonify(error="Результат изменился. Пройдите опрос заново."), 409
+        return None, jsonify(error="Результат изменился. Пройдите опрос заново."), 409
     saved_at = body.get("savedAt", time_ns() // 1_000_000)
     if type(saved_at) is not int or not 0 < saved_at < 10**14:
-        return jsonify(error="Некорректная дата сохранения."), 400
+        return None, jsonify(error="Некорректная дата сохранения."), 400
     snapshot = dict(questions=data["questions"], results=data["results"], answers=answers,
                     runbook=data["runbook"], stageName=STAGE_NAMES[stage], savedAt=saved_at)
+    return snapshot, key, 200
+
+
+@app.post("/instructions/pdf")
+def export_pdf():
+    body = request.get_json()
+    if isinstance(body, dict) and "savedId" in body:
+        key = body["savedId"]
+        if not valid_instruction_id(key):
+            return jsonify(error="Некорректное имя инструкции."), 400
+        path = instruction_path(key)
+        try:
+            with storage_lock:
+                if path.is_symlink() or not path.is_file():
+                    return jsonify(error="Сохранённая инструкция не найдена."), 404
+                snapshot = displayed_snapshot(path)
+        except (OSError, ValueError, KeyError, TypeError):
+            return jsonify(error="Не удалось прочитать сохранённую инструкцию."), 422
+    else:
+        snapshot, key, status = confirmed_snapshot(body)
+        if snapshot is None:
+            return key, status
+    if not snapshot["runbook"]:
+        return jsonify(error="Для этой записи нет плана восстановления."), 422
+    filename = f'runbook-{snapshot["answers"]["stage"]}-{key[-8:]}.pdf'
+    response = send_file(make_pdf(snapshot, LABELS), mimetype="application/pdf",
+                         as_attachment=True, download_name=filename)
+    response.cache_control.no_store = True
+    return response
+
+
+@app.post("/instructions")
+def save_instruction():
+    snapshot, key, status = confirmed_snapshot(request.get_json())
+    if snapshot is None:
+        return key, status
     path = instruction_path(key)
     try:
         with storage_lock:
@@ -307,8 +361,7 @@ def save_instruction():
 
 @app.delete("/instructions/<key>")
 def delete_instruction(key):
-    stage, _, digest = key.rpartition("-")
-    if stage not in STAGE_NAMES or not re.fullmatch("[a-f0-9]{64}", digest):
+    if not valid_instruction_id(key):
         return jsonify(error="Некорректное имя инструкции."), 400
     path = instruction_path(key)
     try:

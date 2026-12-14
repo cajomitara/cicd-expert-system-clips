@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Диагностика CI/CD</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script type="application/json" id="labels">{{ labels | tojson }}</script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -61,7 +62,10 @@
           Назад
         </button>
         <span id="context"></span>
-        <button id="save" hidden>Сохранить</button>
+        <div class="report-actions">
+          <button id="download-pdf" hidden>Скачать PDF</button>
+          <button id="save" hidden>Сохранить</button>
+        </div>
       </div>
       <p id="save-status" role="status" hidden></p>
       <h2 id="prompt" tabindex="-1"></h2>

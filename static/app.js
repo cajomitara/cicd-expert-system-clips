@@ -8,13 +8,13 @@ const options = byId("options");
 // Для каждого примера перечислены только положительные признаки.
 // Остальные доступные вопросы примера получают ответ «Нет».
 const examples = [
-  {label: "Checkout · Ошибка доступа", stage: "checkout", yes: ["auth-error"]},
-  {label: "Build · Недостаточно места", stage: "build", yes: ["disk-full"]},
-  {label: "Test · Нестабильные тесты", stage: "test", yes: ["irregular-failure"]},
-  {label: "Deploy · Повторный запуск", stage: "deploy", yes: ["irregular-failure", "rerun-fixes"]},
-  {label: "Post-deploy · Ошибка 500", stage: "post-deploy",
+  {label: "Checkout – Ошибка доступа", stage: "checkout", yes: ["auth-error"]},
+  {label: "Build – Недостаточно места", stage: "build", yes: ["disk-full"]},
+  {label: "Test – Нестабильные тесты", stage: "test", yes: ["irregular-failure"]},
+  {label: "Deploy – Повторный запуск", stage: "deploy", yes: ["irregular-failure", "rerun-fixes"]},
+  {label: "Post-deploy – Ошибка 500", stage: "post-deploy",
    yes: ["app-responds", "errors-500", "has-migrations", "rollback-fixes"]},
-  {label: "Очередь · Метки раннера", stage: "unknown", yes: ["queue-hangs", "tags-unmatched"]}
+  {label: "Очередь – Метки раннера", stage: "unknown", yes: ["queue-hangs", "tags-unmatched"]}
 ];
 for (const example of examples) {
   scenario.add(new Option(example.label, example.stage));
@@ -43,40 +43,8 @@ function reset() {
   showStart();
 }
 
-const causes = {
-  authentication: "Ошибка аутентификации в репозитории",
-  permissions: "Недостаточно прав на репозиторий",
-  "environment-mismatch": "Различия между окружениями CI и локальной машины",
-  "dependency-conflict": "Конфликт версий зависимостей",
-  "syntax-version": "Несовместимая версия языка или компилятора",
-  "artifact-missing": "Отсутствуют артефакты сборки",
-  "flaky-tests": "Нестабильные тесты",
-  "code-error": "Ошибка в коде приложения или теста",
-  network: "Проблема с сетевым доступом",
-  secrets: "Ошибка доступа или настройки секретов",
-  config: "Ошибка конфигурации приложения",
-  "resource-limits": "Нехватка вычислительных ресурсов",
-  "new-release-defect": "Дефект новой версии",
-  "db-migration": "Ошибка миграции базы данных",
-  "runner-queue": "Задержка в очереди заданий",
-  "pipeline-config": "Ошибка конфигурации пайплайна",
-  "infrastructure-flaky": "Нестабильность инфраструктуры",
-  "transient-error": "Временный сбой",
-  "missing-ref": "Ветка или тег не найдены",
-  "repository-dns": "Ошибка DNS при обращении к репозиторию",
-  "disk-capacity": "Недостаточно места или свободных inode",
-  "lock-mismatch": "Расхождение манифеста и lock-файла",
-  "missing-fixture": "Отсутствуют тестовые данные",
-  "port-conflict": "Конфликт портов",
-  "image-reference": "Образ релиза не найден в реестре",
-  "deploy-quota": "Превышена квота окружения",
-  "db-credentials": "Ошибка аутентификации в СУБД",
-  "missing-variable": "Отсутствует обязательная переменная окружения",
-  "runner-tags": "Метки раннеров не соответствуют заданию",
-  "runner-offline": "Подходящие раннеры недоступны"
-};
-
-const answerLabels = {yes: "Да", no: "Нет", unknown: "Не знаю"};
+const {causes, answers: answerLabels, handoff} = JSON.parse(byId("labels").textContent);
+const pdfButton = byId("download-pdf");
 const report = byId("report");
 const answerList = byId("answer-list");
 
@@ -95,6 +63,7 @@ function setStatus(message) {
 }
 
 function refreshSaveButton() {
+  pdfButton.hidden = mode === "example" || !currentReport;
   saveButton.hidden = mode !== "manual" || !currentReport;
   if (saveButton.hidden) return;
   saveButton.disabled = currentReport.saved;
@@ -166,6 +135,42 @@ saveButton.onclick = async () => {
   }
 };
 
+pdfButton.onclick = async () => {
+  if (mode === "example" || !currentReport || pending || pdfButton.disabled) return;
+  const snapshot = currentReport;
+  const payload = mode === "saved"
+    ? {savedId: snapshot.id}
+    : {answers: snapshot.answers, id: snapshot.id};
+  pdfButton.disabled = true;
+  pdfButton.textContent = "Подготовка PDF…";
+  setStatus("");
+  try {
+    const response = await fetch("/instructions/pdf", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      const data = await response.json();
+      throw new Error(data.error);
+    }
+    const file = await response.blob();
+    if (snapshot !== currentReport) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = "runbook-" + snapshot.answers.stage + "-" + snapshot.id.slice(-8) + ".pdf";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  } catch (error) {
+    if (currentReport === snapshot) setStatus("Не удалось скачать PDF. " + error.message);
+  } finally {
+    if (currentReport === snapshot) {
+      pdfButton.textContent = "Скачать PDF";
+      pdfButton.disabled = false;
+    }
+  }
+};
+
 function closeSavedList() {
   listRequest++;
   savedList.hidden = true;
@@ -178,10 +183,11 @@ function openSaved(snapshot) {
   mode = "saved";
   answers = {...snapshot.answers};
   currentReport = snapshot;
+  refreshSaveButton();
   stages.hidden = true;
   byId("session").hidden = false;
   byId("back").hidden = true;
-  byId("context").textContent = "Сохранено · " + formatDate(snapshot.savedAt);
+  byId("context").textContent = "Сохранено – " + formatDate(snapshot.savedAt);
   const records = showHistory(snapshot.questions, snapshot.stageName);
   showResults(snapshot.results, records, snapshot.runbook);
   if (snapshot.rebuilt) setStatus("План сформирован из ответов, сохранённых в предыдущей версии.");
@@ -241,11 +247,11 @@ async function renderSavedList() {
     const row = byId("saved-entry").content.firstElementChild.cloneNode(true);
     const top = snapshot.results[0];
     const title = top ? (causes[top.cause] ?? top.cause) : "Недостаточно данных";
-    const label = snapshot.stageName + " · " + title;
+    const label = snapshot.stageName + " – " + title;
     const date = formatDate(snapshot.savedAt);
     row.querySelector("b").textContent = label;
     const scores = snapshot.results.map(item => number(item.score) + "%");
-    row.querySelector("small").textContent = [date, scores.join(", ")].filter(Boolean).join(" · ");
+    row.querySelector("small").textContent = [date, scores.join(", ")].filter(Boolean).join(" – ");
     row.querySelector(".open-entry").onclick = () => openSaved(snapshot);
     const remove = row.querySelector(".delete-entry");
     remove.setAttribute("aria-label", "Удалить " + label + ", " + date);
@@ -271,6 +277,8 @@ document.addEventListener("keydown", event => {
 });
 function clearReport() {
   currentReport = null;
+  pdfButton.disabled = false;
+  pdfButton.textContent = "Скачать PDF";
   setStatus("");
   refreshSaveButton();
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
@@ -315,7 +323,7 @@ function number(value) {
 function explainRule(container, rule, records) {
   const block = document.createElement("div");
   block.className = "rule";
-  addText(block, "b", rule.id + " · " + (causes[rule.cause] ?? rule.cause));
+  addText(block, "b", rule.id + " – " + (causes[rule.cause] ?? rule.cause));
   for (const condition of rule.conditions.split(" and ")) {
     const [key, , value] = condition.split(" ");
     if (key === "best-cause") {
@@ -365,7 +373,7 @@ function showTips(parent, tips) {
   const details = document.createElement("details");
   details.className = "tips";
   const systems = [...new Set(tips.map(tip => tip.system))];
-  addText(details, "summary", "Подсказки · " + systems.join(", "));
+  addText(details, "summary", "Подсказки – " + systems.join(", "));
   for (const tip of tips) {
     const row = document.createElement("div");
     const link = addText(row, "a", tip.system + " ↗");
@@ -435,7 +443,7 @@ function showPlan(plan) {
     }
     host.append(block);
   }
-  addText(host, "p", "Если подпункт не помог или у вас нет доступа, остановитесь на этом шаге. Передайте ответственному за компонент номер шага, ссылку на запуск и полученное сообщение об ошибке без секретов.").className = "handoff";
+  addText(host, "p", handoff).className = "handoff";
 }
 
 function showResults(items, records, plan) {
@@ -453,7 +461,7 @@ function showResults(items, records, plan) {
     card.querySelector("strong").textContent = number(item.score) + "%";
     card.querySelector(".bar div").style.width = item.score + "%";
     const ids = item.rules.map(rule => rule.id).join(", ");
-    card.querySelector("summary").textContent = "Почему такой вывод? · " + ids;
+    card.querySelector("summary").textContent = "Почему такой вывод? – " + ids;
     const rules = card.querySelector(".rules");
     if (item.rules.every(rule => rule.id === "R27")) {
       addText(rules, "p", "Этап неизвестен. Базовая оценка сама по себе не добавляет действий в план.");
@@ -490,7 +498,7 @@ async function update() {
   clearReport();
   currentKey = null;
   const stageName = stages.querySelector('button[value="' + answers.stage + '"] b').textContent;
-  byId("context").textContent = "Этап · " + stageName;
+  byId("context").textContent = "Этап – " + stageName;
   promptTitle.textContent = "Загрузка…";
   try {
     let data = await diagnose(controller);
@@ -510,7 +518,7 @@ async function update() {
     const next = data.questions.find(question => !(question.key in answers));
     if (next) {
       currentKey = next.key;
-      byId("context").textContent = stageName + " · Вопрос " + (questionOrder.indexOf(currentKey) + 1);
+      byId("context").textContent = stageName + " – Вопрос " + (questionOrder.indexOf(currentKey) + 1);
       promptTitle.textContent = next.text;
       highlight(options, selections[currentKey], nextButton);
       options.hidden = false;
