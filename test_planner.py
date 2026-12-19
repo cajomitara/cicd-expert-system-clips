@@ -1,7 +1,7 @@
 """Проверки развилок статического плана. Запуск: python -m unittest."""
 import unittest
 
-from app import diagnose, environment, validate_runbook
+from main import diagnose, environment, validate_runbook
 
 
 def plan_for(stage, *positive):

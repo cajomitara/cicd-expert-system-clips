@@ -182,7 +182,7 @@ def valid_answers(answers):
 
 
 def instruction_id(stage, results):
-    # Как в версии 4, один и тот же вывод при разных ответах сохраняется один раз.
+    # Один и тот же вывод при разных ответах сохраняется один раз.
     outcomes = sorted((item["cause"], item["score"], item["action"]) for item in results)
     content = json.dumps(outcomes, ensure_ascii=False).encode("utf-8")
     return stage + "-" + sha256(content).hexdigest()
